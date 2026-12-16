@@ -18,26 +18,38 @@ const SESSION_HINT =
 
 export class NekowebError extends Error {}
 
+// Keyed by the "code" field of the API's error responses.
+const ERROR_HINTS: Record<string, string> = {
+    unauthorized: `The API key was rejected. ${KEY_HINT}`,
+    token_required: `This needs an API key. ${KEY_HINT}`,
+    email_not_verified: "Nekoweb only allows this once the account's email address is verified on nekoweb.org.",
+    no_access:
+        "The API key's account can't edit this site or folder. For a site someone gave you access to, 'owner' must be that account's username.",
+    protected: "Nekoweb doesn't allow changing this path.",
+    not_found: `Use nekoweb_list_folder to check which files exist; a site's files are usually inside a folder named after it, e.g. "/mysite.nekoweb.org/index.html".`,
+    site_not_found: "nekoweb_list_sites lists your sites.",
+    upload_not_found: "The chunked upload expired or was cancelled; start the upload again.",
+    invalid_path: `Use an absolute path from the file root, e.g. "/mysite.nekoweb.org/index.html".`,
+    exists: "Something already exists at that path. nekoweb_write_file, nekoweb_move and nekoweb_copy replace it when passed overwrite=true.",
+    drafts_off: "Drafts are turned off for this site, so changes go live immediately.",
+    quota: "The account's storage is full; nekoweb_get_limits shows the usage. Delete files to make room.",
+    too_many_files: "The account has reached its file count limit; nekoweb_get_limits shows the usage. Delete files to make room.",
+    too_big: "Nekoweb accepts at most 100MB per request; nekoweb_upload_file sends bigger files in chunks.",
+    maintenance: "Nekoweb is under maintenance; try again later."
+};
+
 export function httpErrorMessage(status: number, body: string, reset?: string | null): string {
-    // Nekoweb redirects unauthenticated requests to its login page.
-    if (status >= 300 && status < 400) {
-        return `Nekoweb redirected the request to its login page (HTTP ${status}), which means the API key is missing or invalid. ${KEY_HINT}`;
-    }
-    const detail = errorDetail(body).slice(0, 500);
+    const { message, code } = parseError(body);
+    // Some API messages end with a period and some don't.
+    const detail = message.slice(0, 500).replace(/\.$/, "");
     const prefix = `Nekoweb API error (HTTP ${status})${detail ? `: ${detail}` : ""}.`;
-    switch (status) {
-        case 401:
-        case 403:
-            return `${prefix} The API key was rejected. ${KEY_HINT}`;
-        case 404:
-            return `${prefix} The path or site was not found. Use nekoweb_list_folder to check which files exist.`;
-        case 429:
-            return `${prefix} Rate limit exceeded.${reset ? ` The limit resets at ${describeReset(reset)}.` : ""} Wait before retrying; nekoweb_get_limits shows the remaining quota.`;
-        default:
-            return status >= 500
-                ? `${prefix} Nekoweb is having trouble; try again in a moment.`
-                : `${prefix} Check the path with nekoweb_list_folder; a site's files are usually inside a folder named after it, e.g. "/mysite.nekoweb.org/index.html".`;
+    if (status === 429) {
+        return `${prefix} Rate limit exceeded.${reset ? ` The limit resets at ${describeReset(reset)}.` : ""} Wait before retrying; nekoweb_get_limits shows the remaining quota.`;
     }
+    const hint = code ? ERROR_HINTS[code] : undefined;
+    if (hint) return `${prefix} ${hint}`;
+    if (status >= 500) return `${prefix} Nekoweb is having trouble; try again in a moment.`;
+    return prefix;
 }
 
 // nekoweb.org's own pages answer with HTML pages or plain text instead of JSON.
@@ -53,17 +65,19 @@ export function sitePageError(status: number, body: string, domain: string, rese
             ? `Site not found: ${domain} isn't a site on the logged-in account. nekoweb_list_sites lists your sites.`
             : `Site not found: there is no Nekoweb site at ${domain}.`;
     }
-    const message = body.includes("<") ? body.match(/<p>\s*([^<]+?)\s*<\/p>/)?.[1] : errorDetail(body).slice(0, 300);
+    const message = body.includes("<") ? body.match(/<p>\s*([^<]+?)\s*<\/p>/)?.[1] : parseError(body).message.slice(0, 300);
     if (message && status < 500) return `Nekoweb refused the request (HTTP ${status}): ${message}`;
     return `Nekoweb returned HTTP ${status} for ${domain}. Try again in a moment.`;
 }
 
-function errorDetail(body: string): string {
+function parseError(body: string): { message: string; code?: string } {
     try {
-        const parsed = JSON.parse(body) as { error?: unknown } | null;
-        if (typeof parsed?.error === "string") return parsed.error;
+        const parsed = JSON.parse(body) as { error?: unknown; code?: unknown } | null;
+        if (typeof parsed?.error === "string") {
+            return { message: parsed.error, code: typeof parsed.code === "string" ? parsed.code : undefined };
+        }
     } catch {}
-    return body.trim();
+    return { message: body.trim() };
 }
 
 // Reset values are epoch milliseconds, epoch seconds, or seconds until the reset.
@@ -84,28 +98,63 @@ export function stripInjectedLinks(bytes: Uint8Array): Uint8Array {
     return cleaned.length === text.length ? bytes : new Uint8Array(Buffer.from(cleaned, "latin1"));
 }
 
+// Only GET /sites includes id, folder and main.
 const SiteInfoSchema = z.object({
     id: z.number().optional(),
-    // The API sends 1/0 here, not true/false.
-    main: z.union([z.boolean(), z.number()]).transform(Boolean).optional(),
+    main: z.boolean().optional(),
     domain: z.string(),
     folder: z.string().optional(),
     title: z.string().nullish(),
     updates: z.number().nullish(),
     followers: z.number().nullish(),
     views: z.number().nullish(),
-    created_at: z.number().nullish(),
-    updated_at: z.number().nullish()
+    createdAt: z.number().nullish(),
+    updatedAt: z.number().nullish()
 });
 export type SiteInfo = z.infer<typeof SiteInfoSchema>;
 
-const FolderEntrySchema = z.object({ name: z.string(), dir: z.boolean() });
-const LimitsSchema = z.record(z.string(), z.object({ limit: z.number(), remaining: z.number(), reset: z.number() }));
+const AccountSchema = z.object({
+    id: z.number(),
+    username: z.string(),
+    email: z.string().nullish(),
+    createdAt: z.number().nullish(),
+    updatedAt: z.number().nullish(),
+    premium: z.boolean(),
+    premiumTier: z.number()
+});
+export type Account = z.infer<typeof AccountSchema>;
+
+const FolderEntrySchema = z.object({
+    name: z.string(),
+    type: z.enum(["file", "directory"]),
+    size: z.number(),
+    modified: z.number()
+});
+export type FolderEntry = z.infer<typeof FolderEntrySchema>;
+
+const RateLimitSchema = z.object({ limit: z.number(), remaining: z.number(), reset: z.number() });
+const LimitsSchema = z.object({
+    general: RateLimitSchema,
+    bigUploads: RateLimitSchema,
+    zip: RateLimitSchema,
+    storage: z.object({ used: z.number(), max: z.number(), files: z.number(), maxFiles: z.number() })
+});
+export type Limits = z.infer<typeof LimitsSchema>;
+
+const DraftsSchema = z.object({
+    enabled: z.boolean(),
+    changes: z.array(z.object({ path: z.string(), status: z.enum(["added", "modified", "deleted"]), type: z.enum(["file", "directory"]) }))
+});
+export type Drafts = z.infer<typeof DraftsSchema>;
+
+const PathResultSchema = z.object({ path: z.string() });
 
 interface RequestOptions {
-    method?: "GET" | "POST";
-    query?: Record<string, string>;
-    body?: URLSearchParams | FormData;
+    method?: "GET" | "POST" | "PUT" | "DELETE";
+    query?: Record<string, string | undefined>;
+    // Sent as raw bytes, or as multipart when it is FormData.
+    body?: string | Blob | FormData;
+    json?: Record<string, unknown>;
     signal?: AbortSignal;
     timeoutMs?: number;
     auth?: boolean;
@@ -135,12 +184,22 @@ class NekowebClient {
     }
 
     private async request(path: string, opts: RequestOptions = {}): Promise<Response> {
-        const { method = "GET", query, body, signal, timeoutMs = REQUEST_TIMEOUT_MS, auth = true } = opts;
+        const { method = "GET", query, json, signal, timeoutMs = REQUEST_TIMEOUT_MS, auth = true } = opts;
         if (auth && !this.apiKey) throw new NekowebError(`No Nekoweb API key configured. ${KEY_HINT}`);
 
         const url = new URL(API_BASE_URL + path);
-        for (const [key, value] of Object.entries(query ?? {})) url.searchParams.set(key, value);
-        const headers: Record<string, string> = this.apiKey ? { Authorization: this.apiKey } : {};
+        for (const [key, value] of Object.entries(query ?? {})) {
+            if (value !== undefined) url.searchParams.set(key, value);
+        }
+        const headers: Record<string, string> = {};
+        if (this.apiKey) headers.Authorization = `Bearer ${this.apiKey}`;
+        let body = opts.body;
+        if (json) {
+            body = JSON.stringify(json);
+            headers["Content-Type"] = "application/json";
+        } else if (body !== undefined && !(body instanceof FormData)) {
+            headers["Content-Type"] = "application/octet-stream";
+        }
         const response = await this.send(url, { method, headers, body }, timeoutMs, signal);
         if (!response.ok) {
             const text = await response.text().catch(() => "");
@@ -149,17 +208,14 @@ class NekowebClient {
         return response;
     }
 
-    private async json<T>(schema: z.ZodType<T>, path: string, opts?: RequestOptions): Promise<T> {
+    // Successful responses look like { "success": true, "data": ... }.
+    private async data<T>(schema: z.ZodType<T>, path: string, opts?: RequestOptions): Promise<T> {
         const text = await (await this.request(path, opts)).text();
         try {
-            return schema.parse(JSON.parse(text));
+            return z.object({ success: z.literal(true), data: schema }).parse(JSON.parse(text)).data;
         } catch {
             throw new NekowebError(`Nekoweb returned an unexpected response for ${path}: ${text.slice(0, 300)}`);
         }
-    }
-
-    private async post(path: string, body: URLSearchParams | FormData, signal?: AbortSignal): Promise<void> {
-        await this.request(path, { method: "POST", body, signal, timeoutMs: UPLOAD_TIMEOUT_MS });
     }
 
     // nekoweb.org's own pages and forms, as opposed to the API, need the login session token.
@@ -247,29 +303,38 @@ class NekowebClient {
         await response.body?.cancel();
     }
 
-    getSiteInfo(signal?: AbortSignal): Promise<SiteInfo> {
-        return this.json(SiteInfoSchema, "/site/info", { signal });
+    getAccount(signal?: AbortSignal): Promise<Account> {
+        return this.data(AccountSchema, "/account", { signal });
     }
 
-    getAllSites(signal?: AbortSignal): Promise<SiteInfo[]> {
-        return this.json(z.array(SiteInfoSchema), "/site/info_all", { signal });
+    listSites(signal?: AbortSignal): Promise<SiteInfo[]> {
+        return this.data(z.array(SiteInfoSchema), "/sites", { signal });
     }
 
-    getPublicSiteInfo(domain: string, signal?: AbortSignal): Promise<SiteInfo> {
-        return this.json(SiteInfoSchema, `/site/info/${encodeURIComponent(domain)}`, { signal, auth: false });
+    async getMainSite(signal?: AbortSignal): Promise<SiteInfo> {
+        const sites = await this.listSites(signal);
+        const main = sites.find(site => site.main);
+        if (!main) throw new NekowebError("This account has no main site; pass 'site' with one of the domains from nekoweb_list_sites.");
+        return main;
     }
 
-    getLimits(signal?: AbortSignal) {
-        return this.json(LimitsSchema, "/files/limits", { signal });
+    getSite(domain: string, signal?: AbortSignal): Promise<SiteInfo> {
+        return this.data(SiteInfoSchema, `/sites/${encodeURIComponent(domain)}`, { signal, auth: false });
     }
 
-    readFolder(pathname: string, signal?: AbortSignal) {
-        return this.json(z.array(FolderEntrySchema), "/files/readfolder", { query: { pathname }, signal });
+    getLimits(signal?: AbortSignal): Promise<Limits> {
+        return this.data(LimitsSchema, "/limits", { signal });
     }
 
-    async getFile(pathname: string, signal?: AbortSignal): Promise<{ contentType: string; bytes: Uint8Array }> {
-        const response = await this.request("/files/get", { query: { pathname }, signal, timeoutMs: UPLOAD_TIMEOUT_MS });
-        const tooBig = (size: number) => new NekowebError(`${pathname} is ${size} bytes, over the ${MAX_READ_BYTES} byte read limit.`);
+    // 'owner' is the username of another account whose files the key's account may edit.
+    listFolder(path: string, owner?: string, signal?: AbortSignal): Promise<FolderEntry[]> {
+        return this.data(z.array(FolderEntrySchema), "/files", { query: { path, site: owner }, signal });
+    }
+
+    // The content comes back raw, not wrapped in { success, data }.
+    async readFile(path: string, owner?: string, signal?: AbortSignal): Promise<{ contentType: string; bytes: Uint8Array }> {
+        const response = await this.request("/files/content", { query: { path, site: owner }, signal, timeoutMs: UPLOAD_TIMEOUT_MS });
+        const tooBig = (size: number) => new NekowebError(`${path} is ${size} bytes, over the ${MAX_READ_BYTES} byte read limit.`);
         const length = Number(response.headers.get("content-length") ?? 0);
         if (length > MAX_READ_BYTES) {
             await response.body?.cancel();
@@ -282,55 +347,84 @@ class NekowebClient {
         return { contentType, bytes };
     }
 
-    create(pathname: string, isFolder: boolean, signal?: AbortSignal) {
-        return this.post("/files/create", new URLSearchParams({ pathname, isFolder: String(isFolder) }), signal);
+    // Creates missing parent folders. With overwrite=false, fails if the file exists.
+    async writeFile(path: string, content: string | Blob, overwrite: boolean, owner?: string, signal?: AbortSignal): Promise<void> {
+        const query = { path, overwrite: String(overwrite), site: owner };
+        await this.data(PathResultSchema, "/files/content", { method: "PUT", query, body: content, signal, timeoutMs: UPLOAD_TIMEOUT_MS });
     }
 
-    delete(pathname: string, signal?: AbortSignal) {
-        return this.post("/files/delete", new URLSearchParams({ pathname }), signal);
+    async createFolder(path: string, owner?: string, signal?: AbortSignal): Promise<void> {
+        await this.data(PathResultSchema, "/files/folder", { method: "POST", json: { path, site: owner }, signal });
     }
 
-    rename(pathname: string, newpathname: string, signal?: AbortSignal) {
-        return this.post("/files/rename", new URLSearchParams({ pathname, newpathname }), signal);
+    async delete(path: string, owner?: string, signal?: AbortSignal): Promise<void> {
+        await this.data(z.null(), "/files", { method: "DELETE", query: { path, site: owner }, signal });
     }
 
-    edit(pathname: string, content: string, signal?: AbortSignal) {
-        const form = new FormData();
-        form.append("pathname", pathname);
-        form.append("content", content);
-        return this.post("/files/edit", form, signal);
+    async move(from: string, to: string, overwrite: boolean, owner?: string, signal?: AbortSignal): Promise<void> {
+        await this.data(PathResultSchema, "/files/move", { method: "POST", json: { from, to, overwrite, site: owner }, signal });
+    }
+
+    async copy(from: string, to: string, overwrite: boolean, owner?: string, signal?: AbortSignal): Promise<void> {
+        const opts: RequestOptions = { method: "POST", json: { from, to, overwrite, site: owner }, signal, timeoutMs: UPLOAD_TIMEOUT_MS };
+        await this.data(PathResultSchema, "/files/copy", opts);
     }
 
     // Overwrites files with the same names. The total must stay under 100MB.
-    upload(folder: string, files: { name: string; blob: Blob }[], signal?: AbortSignal) {
+    async upload(folder: string, files: { name: string; blob: Blob }[], owner?: string, signal?: AbortSignal): Promise<void> {
         const form = new FormData();
-        form.append("pathname", folder);
+        form.append("path", folder);
+        if (owner) form.append("site", owner);
         for (const file of files) form.append("files", file.blob, file.name);
-        return this.post("/files/upload", form, signal);
+        const schema = z.object({ paths: z.array(z.string()) });
+        await this.data(schema, "/files/upload", { method: "POST", body: form, signal, timeoutMs: UPLOAD_TIMEOUT_MS });
     }
 
-    // Sends a blob of any size in chunks through the big-file API and returns the upload id.
-    async bigUpload(blob: Blob, signal?: AbortSignal, onChunk?: (sent: number) => void): Promise<string> {
-        const { id } = await this.json(z.object({ id: z.string().min(1) }), "/files/big/create", { signal });
+    // Sends a blob of any size in chunks and returns the upload id, for finishUpload or extractUpload.
+    async bigUpload(blob: Blob, owner?: string, signal?: AbortSignal, onChunk?: (sent: number) => void): Promise<string> {
+        const { id } = await this.data(z.object({ id: z.string().min(1) }), "/uploads", { method: "POST", query: { site: owner }, signal });
         let start = 0;
         do {
             const end = Math.min(start + BIG_UPLOAD_CHUNK_BYTES, blob.size);
-            const form = new FormData();
-            form.append("id", id);
-            form.append("file", blob.slice(start, end), "chunk");
-            await this.post("/files/big/append", form, signal);
+            const body = blob.slice(start, end);
+            await this.data(z.object({ size: z.number() }), `/uploads/${encodeURIComponent(id)}`, {
+                method: "PUT",
+                body,
+                signal,
+                timeoutMs: UPLOAD_TIMEOUT_MS
+            });
             onChunk?.(end);
             start = end;
         } while (start < blob.size);
         return id;
     }
 
-    bigMove(id: string, pathname: string, signal?: AbortSignal) {
-        return this.post("/files/big/move", new URLSearchParams({ id, pathname }), signal);
+    // Moves a finished upload to 'path', overwriting any file there.
+    async finishUpload(id: string, path: string, signal?: AbortSignal): Promise<void> {
+        const opts: RequestOptions = { method: "POST", json: { path }, signal, timeoutMs: UPLOAD_TIMEOUT_MS };
+        await this.data(PathResultSchema, `/uploads/${encodeURIComponent(id)}/finish`, opts);
     }
 
-    importZip(id: string, path: string, signal?: AbortSignal) {
-        return this.post(`/files/import/${encodeURIComponent(id)}`, new URLSearchParams({ path }), signal);
+    // Extracts an uploaded zip into 'path', overwriting files with the same paths.
+    async extractUpload(id: string, path: string, signal?: AbortSignal): Promise<void> {
+        const opts: RequestOptions = { method: "POST", json: { path }, signal, timeoutMs: UPLOAD_TIMEOUT_MS };
+        await this.data(PathResultSchema, `/uploads/${encodeURIComponent(id)}/extract`, opts);
+    }
+
+    getDrafts(domain: string, signal?: AbortSignal): Promise<Drafts> {
+        return this.data(DraftsSchema, `/drafts/${encodeURIComponent(domain)}`, { signal });
+    }
+
+    // Returns how many changed files and folders went live.
+    async publishDrafts(domain: string, signal?: AbortSignal): Promise<number> {
+        const path = `/drafts/${encodeURIComponent(domain)}/publish`;
+        const result = await this.data(z.object({ published: z.number() }), path, { method: "POST", signal, timeoutMs: UPLOAD_TIMEOUT_MS });
+        return result.published;
+    }
+
+    // Without a path, discards every draft change of the site.
+    async discardDrafts(domain: string, path?: string, signal?: AbortSignal): Promise<void> {
+        await this.data(z.null(), `/drafts/${encodeURIComponent(domain)}/discard`, { method: "POST", json: { path }, signal });
     }
 }
 

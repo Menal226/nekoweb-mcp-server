@@ -6,7 +6,7 @@ import * as z from "zod/v4";
 import { NekowebError, nekoweb } from "../api.js";
 import { LOCAL_ROOT, MAX_SIMPLE_UPLOAD_BYTES } from "../constants.js";
 import { joinSitePath, normalizeSitePath } from "../paths.js";
-import { formatBytes, OVERWRITES, reportProgress, text } from "./common.js";
+import { formatBytes, OVERWRITES, ownerField, reportProgress, text } from "./common.js";
 
 interface UploadItem {
     name: string;
@@ -33,7 +33,7 @@ function base64File(name: string, base64: string): UploadItem {
 }
 
 // Small files are sent in batches under the 100MB request limit; large ones through the chunked big-file API.
-async function uploadItems(folder: string, items: UploadItem[], ctx: ServerContext): Promise<string[]> {
+async function uploadItems(folder: string, items: UploadItem[], owner: string | undefined, ctx: ServerContext): Promise<string[]> {
     const signal = ctx.mcpReq.signal;
     const total = items.reduce((sum, item) => sum + item.blob.size, 0);
     const uploaded: string[] = [];
@@ -43,7 +43,7 @@ async function uploadItems(folder: string, items: UploadItem[], ctx: ServerConte
 
     const flush = async () => {
         if (batch.length === 0) return;
-        await nekoweb.upload(folder, batch, signal);
+        await nekoweb.upload(folder, batch, owner, signal);
         for (const item of batch) uploaded.push(`${joinSitePath(folder, item.name)} (${formatBytes(item.blob.size)})`);
         done += batchSize;
         reportProgress(ctx, done, total, `Uploaded ${uploaded.length}/${items.length} files`);
@@ -53,11 +53,11 @@ async function uploadItems(folder: string, items: UploadItem[], ctx: ServerConte
 
     for (const item of items) {
         if (item.blob.size > MAX_SIMPLE_UPLOAD_BYTES) {
-            const id = await nekoweb.bigUpload(item.blob, signal, sent =>
+            const id = await nekoweb.bigUpload(item.blob, owner, signal, sent =>
                 reportProgress(ctx, done + sent, total, `Uploading ${item.name}`)
             );
             const target = joinSitePath(folder, item.name);
-            await nekoweb.bigMove(id, target, signal);
+            await nekoweb.finishUpload(id, target, signal);
             uploaded.push(`${target} (${formatBytes(item.blob.size)}, chunked)`);
             done += item.blob.size;
             continue;
@@ -105,11 +105,12 @@ Examples:
                     .min(1)
                     .max(50)
                     .optional()
-                    .describe("Files to upload from base64 content, each with a name")
+                    .describe("Files to upload from base64 content, each with a name"),
+                owner: ownerField
             }),
             annotations: OVERWRITES
         },
-        async ({ folder, local_paths = [], files = [] }, ctx) => {
+        async ({ folder, local_paths = [], files = [], owner }, ctx) => {
             if (local_paths.length + files.length === 0) throw new NekowebError("Nothing to upload: pass local_paths or files.");
             const items = [...(await Promise.all(local_paths.map(localFile))), ...files.map(f => base64File(f.name, f.content_base64))];
             const names = items.map(item => item.name);
@@ -117,7 +118,7 @@ Examples:
             if (duplicate) throw new NekowebError(`Two files are named "${duplicate}"; each upload needs a distinct name.`);
 
             const target = normalizeSitePath(folder);
-            const uploaded = await uploadItems(target, items, ctx);
+            const uploaded = await uploadItems(target, items, owner, ctx);
             return text([`Uploaded ${uploaded.length} file(s) to ${target}:`, ...uploaded.map(line => `- ${line}`)].join("\n"));
         }
     );
@@ -134,18 +135,19 @@ Example: "Deploy my built site" -> { zip_local_path: "C:/projects/site/dist.zip"
             inputSchema: z.strictObject({
                 folder: z.string().min(1).max(1024).default("/").describe("Folder to extract into, e.g. '/mysite.nekoweb.org'"),
                 zip_local_path: z.string().min(1).optional().describe("Absolute path of a local .zip file"),
-                zip_base64: z.base64().optional().describe("The .zip file's bytes, base64-encoded")
+                zip_base64: z.base64().optional().describe("The .zip file's bytes, base64-encoded"),
+                owner: ownerField
             }),
             annotations: OVERWRITES
         },
-        async ({ folder, zip_local_path, zip_base64 }, ctx) => {
+        async ({ folder, zip_local_path, zip_base64, owner }, ctx) => {
             if (!zip_local_path === !zip_base64) throw new NekowebError("Pass exactly one of zip_local_path or zip_base64.");
             const target = normalizeSitePath(folder);
             const zip = zip_local_path ? await localFile(zip_local_path) : base64File("archive.zip", zip_base64!);
-            const id = await nekoweb.bigUpload(zip.blob, ctx.mcpReq.signal, sent =>
+            const id = await nekoweb.bigUpload(zip.blob, owner, ctx.mcpReq.signal, sent =>
                 reportProgress(ctx, sent, zip.blob.size, "Uploading archive")
             );
-            await nekoweb.importZip(id, target, ctx.mcpReq.signal);
+            await nekoweb.extractUpload(id, target, ctx.mcpReq.signal);
             return text(
                 `Imported ${zip.name} (${formatBytes(zip.blob.size)}) into ${target}. Use nekoweb_list_folder to check the result.`
             );

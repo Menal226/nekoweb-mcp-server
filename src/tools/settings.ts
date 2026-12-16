@@ -240,7 +240,8 @@ Examples:
             const changes = (Object.keys(wanted) as (keyof SiteSettings)[]).filter(key => wanted[key] !== settings[key]);
             if (changes.length === 0)
                 return text(`Those settings are already set, so nothing changed.\n\n${formatSettings(domain, settings)}`);
-            if (wanted.folder !== undefined && wanted.folder !== settings.folder) await nekoweb.readFolder(wanted.folder, signal);
+            if (wanted.folder !== undefined && wanted.folder !== settings.folder)
+                await nekoweb.listFolder(wanted.folder, undefined, signal);
 
             const next: SiteSettings = { ...settings, ...wanted };
             const fields: Record<string, string> = { folder: next.folder, csrf, site_id: siteId };

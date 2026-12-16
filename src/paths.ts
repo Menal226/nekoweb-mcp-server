@@ -32,11 +32,6 @@ export function normalizeEntryPath(input: string): string {
     return path;
 }
 
-export function splitPath(path: string): { folder: string; name: string } {
-    const index = path.lastIndexOf("/");
-    return { folder: index <= 0 ? "/" : path.slice(0, index), name: path.slice(index + 1) };
-}
-
 export function joinSitePath(folder: string, name: string): string {
     return normalizeSitePath(`${folder}/${name}`);
 }

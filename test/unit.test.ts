@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { describeReset, httpErrorMessage, sitePageError, stripInjectedLinks } from "../src/api.js";
-import { joinSitePath, normalizeDomain, normalizeEntryPath, normalizeSitePath, splitPath } from "../src/paths.js";
+import { joinSitePath, normalizeDomain, normalizeEntryPath, normalizeSitePath } from "../src/paths.js";
 import { decodeUtf8, imageType } from "../src/tools/files.js";
 import { parseSiteSettings, parseTagForm, parseTags } from "../src/tools/settings.js";
 import { parseStats } from "../src/tools/stats.js";
@@ -413,9 +413,7 @@ describe("paths", () => {
         expect(() => normalizeDomain("my site")).toThrow(/Invalid site/);
     });
 
-    it("splits and joins paths", () => {
-        expect(splitPath("/a/b.html")).toEqual({ folder: "/a", name: "b.html" });
-        expect(splitPath("/b.html")).toEqual({ folder: "/", name: "b.html" });
+    it("joins paths", () => {
         expect(joinSitePath("/", "x")).toBe("/x");
     });
 });
@@ -443,13 +441,20 @@ describe("Cloudflare's hidden links", () => {
 });
 
 describe("errors", () => {
-    it("unwraps JSON error bodies and adds recovery hints", () => {
-        expect(httpErrorMessage(404, '{"error":"Site not found"}')).toMatch(
-            /^Nekoweb API error \(HTTP 404\): Site not found\. .*nekoweb_list_folder/
+    it("unwraps JSON error bodies and adds a hint for the error code", () => {
+        const error = (message: string, code: string) => JSON.stringify({ success: false, error: message, code });
+        expect(httpErrorMessage(404, error("File does not exist", "not_found"))).toMatch(
+            /^Nekoweb API error \(HTTP 404\): File does not exist\. .*nekoweb_list_folder/
         );
-        expect(httpErrorMessage(401, "You are not logged in.")).toMatch(/NEKOWEB_API_KEY/);
-        expect(httpErrorMessage(302, "")).toMatch(/missing or invalid/);
-        expect(httpErrorMessage(429, "", "1724615605438")).toMatch(/2024-08-25T/);
+        expect(httpErrorMessage(401, error("Not logged in", "unauthorized"))).toMatch(/rejected[\s\S]*NEKOWEB_API_KEY/);
+        expect(httpErrorMessage(409, error("File already exists", "exists"))).toMatch(/overwrite=true/);
+        expect(httpErrorMessage(400, error("Storage limit reached", "quota"))).toMatch(/nekoweb_get_limits/);
+        expect(httpErrorMessage(429, error("Too many requests", "rate_limited"), "1724615605438")).toMatch(/2024-08-25T/);
+        expect(httpErrorMessage(400, error("Not a folder", "not_dir"))).toBe("Nekoweb API error (HTTP 400): Not a folder.");
+        expect(httpErrorMessage(403, error("You don't have access to edit this site.", "no_access"))).toMatch(
+            /edit this site\. The API key/
+        );
+        expect(httpErrorMessage(502, "<html>Bad gateway</html>")).toMatch(/try again in a moment/);
     });
 
     it("explains settings page errors", () => {

@@ -158,14 +158,17 @@ Tools marked read-only never change your site. The others change files, so most 
 
 <summary><b>Site</b></summary>
 
+- **nekoweb_get_account** - Show your account's username, email, tier and creation date (read-only)
+  - `response_format`: `markdown` (default) or `json` (string, optional)
+
 - **nekoweb_get_site_info** - Get a site's title, domain, views, followers, update count and dates (read-only)
-  - `site`: Domain of another public site, e.g. `yoursite.nekoweb.org`. Omit for your own site (string, optional)
+  - `site`: Domain of any public site, e.g. `yoursite.nekoweb.org`. Omit for your main site (string, optional)
   - `response_format`: `markdown` (default) or `json` (string, optional)
 
 - **nekoweb_list_sites** - List every site on your account, with its stats and the folder that holds its files (read-only)
   - `response_format`: `markdown` (default) or `json` (string, optional)
 
-- **nekoweb_get_limits** - Show how many API requests you have left and when each limit resets (read-only)
+- **nekoweb_get_limits** - Show how many API requests you have left, when each limit resets, and how much storage you use (read-only)
   - `response_format`: `markdown` (default) or `json` (string, optional)
 
 </details>
@@ -174,34 +177,46 @@ Tools marked read-only never change your site. The others change files, so most 
 
 <summary><b>Files</b></summary>
 
-- **nekoweb_list_folder** - List the files and folders in a folder (read-only)
+- **nekoweb_list_folder** - List the files and folders in a folder, with file sizes (read-only)
   - `path`: Folder to list, e.g. `/mysite.nekoweb.org/blog`. Defaults to `/` (string, optional)
   - `recursive`: Also list subfolders. Each subfolder uses one API request, up to 25 per call (boolean, optional)
   - `max_depth`: How many levels of subfolders to list, 1–10, default 3 (number, optional)
   - `limit`: Maximum entries to return, 1–500, default 100 (number, optional)
   - `offset`: Entries to skip, for paging through large folders (number, optional)
+  - `owner`: Username of the account that owns the files, for a site someone gave you edit access to. Omit for your own files (string, optional)
   - `response_format`: `markdown` (default) or `json` (string, optional)
 
 - **nekoweb_read_file** - Read a file's source exactly as stored, SSI directives included. Images up to 5 MB are shown as images (read-only)
   - `path`: File to read, e.g. `/mysite.nekoweb.org/index.html` (string, required)
   - `offset`: Character to start reading from, for long files (number, optional)
   - `max_chars`: Maximum characters to return, default 20,000 (number, optional)
+  - `owner`: Username of the account that owns the files, for a site someone gave you edit access to. Omit for your own files (string, optional)
 
-- **nekoweb_write_file** - Create a text file or replace its whole content
+- **nekoweb_write_file** - Create a text file or replace its whole content. Missing parent folders are created
   - `path`: File to write, e.g. `/mysite.nekoweb.org/index.html` (string, required)
   - `content`: The complete new content of the file (string, required)
-  - `mode`: `create_or_overwrite` (default) writes the file whether or not it exists; `edit_existing` fails if it doesn't (string, optional)
+  - `overwrite`: `true` (default) replaces an existing file; `false` fails if the file exists (boolean, optional)
+  - `owner`: Username of the account that owns the files, for a site someone gave you edit access to. Omit for your own files (string, optional)
 
-- **nekoweb_create** - Create an empty file or a new folder
-  - `path`: Path to create, e.g. `/mysite.nekoweb.org/blog` (string, required)
-  - `is_folder`: `true` for a folder, `false` for an empty file (boolean, required)
+- **nekoweb_create_folder** - Create a new folder
+  - `path`: Folder to create, e.g. `/mysite.nekoweb.org/blog` (string, required)
+  - `owner`: Username of the account that owns the files, for a site someone gave you edit access to. Omit for your own files (string, optional)
 
 - **nekoweb_move** - Rename or move a file or folder
   - `from`: Current path (string, required)
   - `to`: New path. Its parent folder must exist (string, required)
+  - `overwrite`: Replace whatever is at the new path. Default `false` (boolean, optional)
+  - `owner`: Username of the account that owns the files, for a site someone gave you edit access to. Omit for your own files (string, optional)
+
+- **nekoweb_copy** - Copy a file or folder, including everything inside it
+  - `from`: Path to copy (string, required)
+  - `to`: Path of the copy (string, required)
+  - `overwrite`: Replace whatever is at the copy's path. Default `false` (boolean, optional)
+  - `owner`: Username of the account that owns the files, for a site someone gave you edit access to. Omit for your own files (string, optional)
 
 - **nekoweb_delete** - Permanently delete a file or folder, including everything inside it
   - `path`: Path to delete (string, required)
+  - `owner`: Username of the account that owns the files, for a site someone gave you edit access to. Omit for your own files (string, optional)
 
 </details>
 
@@ -213,11 +228,30 @@ Tools marked read-only never change your site. The others change files, so most 
   - `folder`: Destination folder, e.g. `/mysite.nekoweb.org/images`. It must already exist (string, optional)
   - `local_paths`: Full paths of files on your computer (string[], optional)
   - `files`: Files given as base64, each with a `name` and `content_base64` (object[], optional)
+  - `owner`: Username of the account that owns the files, for a site someone gave you edit access to. Omit for your own files (string, optional)
 
 - **nekoweb_import_zip** - Upload a `.zip` and extract it into a folder, replacing files with the same paths
   - `folder`: Folder to extract into, e.g. `/mysite.nekoweb.org` (string, optional)
   - `zip_local_path`: Full path of a `.zip` on your computer (string, optional)
   - `zip_base64`: The `.zip` as base64, if not using `zip_local_path` (string, optional)
+  - `owner`: Username of the account that owns the files, for a site someone gave you edit access to. Omit for your own files (string, optional)
+
+</details>
+
+<details>
+
+<summary><b>Drafts</b></summary>
+
+- **nekoweb_get_drafts** - Show whether drafts are on for a site and list its unpublished changes (read-only)
+  - `site`: Domain of one of your sites. Omit for your main site (string, optional)
+  - `response_format`: `markdown` (default) or `json` (string, optional)
+
+- **nekoweb_publish_drafts** - Publish all unpublished changes of a site
+  - `site`: Domain of one of your sites. Omit for your main site (string, optional)
+
+- **nekoweb_discard_drafts** - Undo unpublished changes, returning files to their published version
+  - `site`: Domain of one of your sites. Omit for your main site (string, optional)
+  - `path`: One changed file or folder to undo. Omit to discard every change (string, optional)
 
 </details>
 
@@ -226,33 +260,33 @@ Tools marked read-only never change your site. The others change files, so most 
 <summary><b>Settings</b> (needs <code>NEKOWEB_SESSION_TOKEN</code>)</summary>
 
 - **nekoweb_get_site_settings** - Show the folder a site serves and its options: main site, nice links, strict slashes, listed in Explore, posts in the global feed, HTTP access and NSFW (read-only)
-  - `site`: Domain of one of your sites, e.g. `mysite.nekoweb.org`. Omit for the site the API key belongs to (string, optional)
+  - `site`: Domain of one of your sites, e.g. `mysite.nekoweb.org`. Omit for your main site (string, optional)
   - `response_format`: `markdown` (default) or `json` (string, optional)
 
 - **nekoweb_update_site_settings** - Change some of a site's settings; the ones you leave out stay as they are. Turning nice links off or changing the folder can break links to your site
-  - `site`: Domain of one of your sites. Omit for the site the API key belongs to (string, optional)
+  - `site`: Domain of one of your sites. Omit for your main site (string, optional)
   - `main`, `nice_links`, `strict_slash`, `visible`, `show_in_global_feed`, `support_http`, `nsfw`: Turn an option on or off (boolean, optional)
   - `folder`: Folder the site serves its files from, e.g. `/mysite.nekoweb.org`. It must exist (string, optional)
 
 - **nekoweb_get_tags** - List the tags on one of your sites, and how many of the allowed tags it uses (read-only)
-  - `site`: Domain of one of your sites, e.g. `mysite.nekoweb.org`. Omit for the site the API key belongs to (string, optional)
+  - `site`: Domain of one of your sites, e.g. `mysite.nekoweb.org`. Omit for your main site (string, optional)
   - `response_format`: `markdown` (default) or `json` (string, optional)
 
 - **nekoweb_add_tag** - Add a tag to one of your sites. Sites can have up to 10 tags
-  - `site`: Domain of one of your sites. Omit for the site the API key belongs to (string, optional)
+  - `site`: Domain of one of your sites. Omit for your main site (string, optional)
   - `tag`: The tag, 2 to 32 characters, e.g. `pixel-art` (string, required)
 
 - **nekoweb_remove_tag** - Remove a tag from one of your sites
-  - `site`: Domain of one of your sites. Omit for the site the API key belongs to (string, optional)
+  - `site`: Domain of one of your sites. Omit for your main site (string, optional)
   - `tag`: The tag to remove (string, required)
 
 - **nekoweb_get_stats_history** - Get the day-by-day history of a site's views, followers and updates, like the charts on its statistics page (read-only)
-  - `site`: Domain of one of your sites. Omit for the site the API key belongs to (string, optional)
+  - `site`: Domain of one of your sites. Omit for your main site (string, optional)
   - `period`: `month` (default), `year` or `all`. Nekoweb only shows `year` and `all` on paid tiers (string, optional)
   - `response_format`: `markdown` (default) or `json` (string, optional)
 
 - **nekoweb_list_followers** - List the sites that follow one of your sites, with each one's title, link, screenshot and whether you follow it back (read-only)
-  - `site`: Domain of one of your sites. Omit for the site the API key belongs to (string, optional)
+  - `site`: Domain of one of your sites. Omit for your main site (string, optional)
   - `sort`: `follow_date` (default), `recently_updated` or `most_followed` (string, optional)
   - `page`: Fetch only this page. Omit to fetch every page, up to 20 (number, optional)
   - `response_format`: `markdown` (default) or `json` (string, optional)
@@ -300,7 +334,7 @@ Paths start at your account's file root, not at your site. Each site's files are
 
 - **Rate limits.** Nekoweb limits how many API requests you can make in a short time, with stricter limits for big uploads and zip imports. When you hit one, the tool says when it resets.
 - **Deletes are permanent.** Nekoweb has no trash.
-- **Uploads overwrite.** Uploading a file or a zip replaces files with the same name without asking.
+- **Uploads overwrite.** Uploading a file or a zip replaces files with the same name without asking. Moving and copying don't, unless the assistant passes `overwrite`.
 - **Whole-file writes.** `nekoweb_write_file` replaces the entire file, so the assistant reads the file first and sends back the complete new version.
 
 ## Troubleshooting
@@ -308,7 +342,7 @@ Paths start at your account's file root, not at your site. Each site's files are
 | Message                                                         | Fix                                                                                                                         |
 | --------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
 | "No Nekoweb API key configured"                                 | `NEKOWEB_API_KEY` isn't set. Add it to your MCP config and restart your client.                                             |
-| "redirected the request to its login page … missing or invalid" | The API key is wrong or was regenerated. Create a new one at <https://nekoweb.org/api>.                                     |
+| "The API key was rejected"                                      | The API key is wrong or was regenerated. Create a new one at <https://nekoweb.org/api>.                                     |
 | "No Nekoweb session token configured"                           | The tool needs `NEKOWEB_SESSION_TOKEN`. See [Getting your session token](#getting-your-session-token).                      |
 | "Nekoweb rejected the session"                                  | Your login session ended. Log in to nekoweb.org again and copy the new `token` cookie.                                      |
 | "Rate limit exceeded"                                           | Wait until the reset time in the message, then try again.                                                                   |

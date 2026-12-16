@@ -47,12 +47,19 @@ export const siteField = z
     .min(1)
     .max(253)
     .optional()
-    .describe("Domain of one of your sites, e.g. 'mysite.nekoweb.org'. Omit for the site the API key belongs to.");
+    .describe("Domain of one of your sites, e.g. 'mysite.nekoweb.org'. Omit for your main site.");
+
+export const ownerField = z
+    .string()
+    .min(1)
+    .max(64)
+    .optional()
+    .describe("Username of the account that owns the files, for a site someone gave you edit access to. Omit for your own files.");
 
 export const pageField = z.number().int().min(1).max(10_000);
 
 export async function resolveDomain(site: string | undefined, signal: AbortSignal): Promise<string> {
-    return site ? normalizeDomain(site) : (await nekoweb.getSiteInfo(signal)).domain;
+    return site ? normalizeDomain(site) : (await nekoweb.getMainSite(signal)).domain;
 }
 
 export const MAX_PAGES = 20;

@@ -147,31 +147,30 @@ function feedPage(page: number): string {
 const NEWS = `<div id="news"><h1>News</h1><h2>Moving news - November 1, 2026</h2><p>News now lives on <a href="https://kicya.net/news">kicya.net</a>.</p><h2>Tags are here – October 2, 2026</h2><p>You can now:</p><ul><li>add tags</li><li>search by tag</li></ul><h2>Hello world</h2><p>First post!<br>Welcome.</p></div>`;
 
 const GLOBAL_FEED = `<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"><channel><title>Nekoweb global feed</title><item><title><![CDATA[Fish & chips]]></title><description><![CDATA[fish.nekoweb.org — Today I ate fish & chips]]></description><link>https://fish.nekoweb.org/food</link><guid>https://fish.nekoweb.org/food</guid><pubDate>Thu, 05 Nov 2026 10:00:00 GMT</pubDate></item><item><title>Untitled</title><description>no site here</description><link>https://x.org/</link><pubDate>whenever</pubDate></item><item><title>Third</title><description>c.nekoweb.org — c</description><link>https://c.nekoweb.org/</link><pubDate>Mon, 02 Nov 2026 00:00:00 GMT</pubDate></item></channel></rss>`;
-const calls: { method: string; path: string; fields: Record<string, string>; files: Record<string, number> }[] = [];
+const calls: { method: string; path: string; fields: Record<string, unknown>; files: Record<string, number>; body?: string }[] = [];
 
-// Shaped like real /site/info responses.
+// Shaped like real GET /api/2/sites/:domain responses.
 const SITE = {
-    main: 1,
     domain: "test.nekoweb.org",
     title: "Test Site",
     updates: 7,
     followers: 3,
     views: 1234,
-    created_at: 1709235724576,
-    updated_at: 1709597947291
+    createdAt: 1709235724576,
+    updatedAt: 1709597947291
 };
 
-const FOLDERS: Record<string, { name: string; dir: boolean }[]> = {
-    "/": [
-        { name: "index.html", dir: false },
-        { name: "blog", dir: true },
-        { name: "style.css", dir: false }
-    ],
-    "/blog": [
-        { name: "first.html", dir: false },
-        { name: "drafts", dir: true }
-    ],
-    "/blog/drafts": [{ name: "wip.html", dir: false }]
+// A folder entry; without a size it is a folder.
+const entry = (name: string, size?: number) => ({
+    name,
+    type: size === undefined ? "directory" : "file",
+    size: size ?? 0,
+    modified: 1765561645878
+});
+const FOLDERS: Record<string, ReturnType<typeof entry>[]> = {
+    "/": [entry("index.html", 2048), entry("blog"), entry("style.css", 120)],
+    "/blog": [entry("first.html", 300), entry("drafts")],
+    "/blog/drafts": [entry("wip.html", 10)]
 };
 
 const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
@@ -186,12 +185,11 @@ const RAW_FILES: Record<string, { type: string; body: Buffer }> = {
 async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const url = new URL(req.url ?? "/", "http://mock");
     const send = (status: number, body: unknown, headers: Record<string, string> = {}) => {
-        const text = typeof body === "string" ? body : JSON.stringify(body);
-        res.writeHead(status, { "content-type": typeof body === "string" ? "text/plain" : "application/json", ...headers });
-        res.end(text);
+        const raw = typeof body === "string" || Buffer.isBuffer(body);
+        res.writeHead(status, { "content-type": raw ? "text/plain" : "application/json", ...headers });
+        res.end(raw ? body : JSON.stringify(body));
     };
 
-    if (url.pathname.startsWith("/site/info/")) return send(200, { ...SITE, domain: decodeURIComponent(url.pathname.slice(11)) });
     const errorPage = (message: string) => send(400, `<title>Error! - nekoweb.org</title><p> ${message} </p><a>Go back</a>`);
     const loggedIn = req.headers.cookie === `token=${SESSION_TOKEN}`;
     // Public pages: the mock fails the test if a cookie is sent along.
@@ -324,75 +322,122 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
         }
         return send(302, "Found", { location: `/settings/${domain}?page=tags` });
     }
-    // Like the real API: a missing or wrong key is redirected to the login page.
-    if (req.headers.authorization !== API_KEY) return send(302, "Found. Redirecting to /", { location: "/" });
+    if (url.pathname.startsWith("/api/2/")) return handleApi(req, url, url.pathname.slice(6), send);
+    return send(404, "Not found");
+}
 
-    const fields: Record<string, string> = {};
+// Like nekoweb.org/api/2: JSON wrapped in { success, data }, errors as { success: false, error, code }.
+async function handleApi(
+    req: IncomingMessage,
+    url: URL,
+    path: string,
+    send: (status: number, body: unknown, headers?: Record<string, string>) => void
+): Promise<void> {
+    const ok = (data: unknown, status = 200) => send(status, { success: true, data });
+    const fail = (status: number, code: string, error: string, headers: Record<string, string> = {}) =>
+        send(status, { success: false, error, code }, headers);
+
+    if (path.startsWith("/sites/")) return ok({ ...SITE, domain: decodeURIComponent(path.slice(7)) });
+    if (req.headers.authorization !== `Bearer ${API_KEY}`) return fail(401, "unauthorized", "Not logged in");
+
+    const fields: Record<string, unknown> = Object.fromEntries(url.searchParams);
     const files: Record<string, number> = {};
-    if (req.method === "POST") {
-        const request = new Request(url, {
-            method: "POST",
-            headers: req.headers as Record<string, string>,
-            body: Readable.toWeb(req) as ReadableStream,
-            duplex: "half"
-        } as RequestInit);
-        const form = await request.formData();
-        for (const [key, value] of form.entries()) {
+    let body: string | undefined;
+    const request = new Request(url, {
+        method: req.method,
+        headers: req.headers as Record<string, string>,
+        body: req.method === "GET" || req.method === "DELETE" ? undefined : (Readable.toWeb(req) as ReadableStream),
+        duplex: "half"
+    } as RequestInit);
+    const contentType = req.headers["content-type"] ?? "";
+    if (contentType.startsWith("multipart/form-data")) {
+        for (const [key, value] of (await request.formData()).entries()) {
             if (typeof value === "string") fields[key] = value;
             else files[`${key}:${value.name}`] = value.size;
         }
+    } else if (contentType === "application/json") {
+        const json = (await request.json()) as Record<string, unknown>;
+        for (const [key, value] of Object.entries(json)) fields[key] = value;
+    } else if (req.method === "PUT") {
+        assert.equal(contentType, "application/octet-stream");
+        body = Buffer.from(await request.arrayBuffer()).toString("latin1");
     }
-    calls.push({ method: req.method ?? "GET", path: url.pathname, fields, files });
+    calls.push({ method: req.method ?? "GET", path, fields, files, ...(body !== undefined && { body }) });
 
-    switch (url.pathname) {
-        case "/site/info":
-            return send(200, SITE);
-        case "/site/info_all":
-            return send(200, [
-                { ...SITE, folder: "/test.nekoweb.org" },
-                { ...SITE, main: 0, folder: "/second.nekoweb.org", domain: "second.nekoweb.org", title: "Second" }
-            ]);
-        case "/files/limits":
-            return send(200, {
-                general: { limit: 100, remaining: 99, reset: 1724615605438 },
-                big_uploads: { limit: 5, remaining: 5, reset: -1 },
-                zip: { limit: 1, remaining: 1, reset: -1 }
+    const route = `${req.method} ${path}`;
+    const drafts = path.match(/^\/drafts\/([^/]+)(\/publish|\/discard)?$/);
+    if (drafts) {
+        if (drafts[1] !== "test.nekoweb.org") return fail(400, "drafts_off", "Drafts are not enabled for this site");
+        if (drafts[2] === "/publish") return ok({ published: 2 });
+        if (drafts[2] === "/discard") return ok(null);
+        return ok({
+            enabled: true,
+            changes: [
+                { path: "/test.nekoweb.org/index.html", status: "modified", type: "file" },
+                { path: "/test.nekoweb.org/new", status: "added", type: "directory" }
+            ]
+        });
+    }
+    switch (route) {
+        case "GET /account":
+            return ok({
+                id: 1,
+                username: "tester",
+                email: "tester@example.com",
+                createdAt: 1709235724576,
+                updatedAt: 1709235724576,
+                premium: false,
+                premiumTier: 0
             });
-        case "/files/get": {
-            const file = RAW_FILES[url.searchParams.get("pathname") ?? ""];
-            if (!file) return send(404, { error: "File not found" });
-            res.writeHead(200, { "content-type": file.type });
+        case "GET /sites":
+            return ok([
+                { ...SITE, id: 1, main: true, folder: "/test.nekoweb.org" },
+                { ...SITE, id: 2, main: false, folder: "/second.nekoweb.org", domain: "second.nekoweb.org", title: "Second" }
+            ]);
+        case "GET /limits":
+            return ok({
+                general: { limit: 100, remaining: 99, reset: 1724615605438 },
+                bigUploads: { limit: 5, remaining: 5, reset: -1 },
+                zip: { limit: 1, remaining: 1, reset: -1 },
+                storage: { used: 2316741, max: 524288000, files: 33, maxFiles: 5000 }
+            });
+        case "GET /files/content": {
+            const file = RAW_FILES[String(fields.path)];
+            if (!file) return fail(404, "not_found", "File does not exist");
             // Like Cloudflare's bot protection on nekoweb.org, which adds a hidden link to HTML.
             const trap = `<a href="${apiBase}/cdn-cgi/content?id=abc.123-1.2.1.1-x_Y" aria-hidden="true" rel="nofollow noopener" style="display: none !important; visibility: hidden !important"></a>`;
-            res.end(file.type.includes("html") ? Buffer.concat([Buffer.from(trap), file.body]) : file.body);
-            return;
+            return send(200, file.type.includes("html") ? Buffer.concat([Buffer.from(trap), file.body]) : file.body, {
+                "content-type": file.type
+            });
         }
-        case "/files/readfolder": {
-            const pathname = url.searchParams.get("pathname") ?? "";
-            if (pathname === "/ratelimited") return send(429, "Too many requests", { "ratelimit-reset": "1724615605438" });
-            const entries = FOLDERS[pathname];
-            return entries ? send(200, entries) : send(404, "Folder not found");
+        case "GET /files": {
+            const folder = String(fields.path ?? "/");
+            if (folder === "/ratelimited") return fail(429, "rate_limited", "Too many requests", { "ratelimit-reset": "1724615605438" });
+            const entries = FOLDERS[folder];
+            return entries ? ok(entries) : fail(404, "not_found", "Folder does not exist");
         }
-        case "/files/create":
-            return send(200, fields.isFolder === "true" ? "Folder created" : "File created");
-        case "/files/delete":
-            return send(200, "File/folder deleted");
-        case "/files/rename":
-            return send(200, "File/folder renamed");
-        case "/files/edit":
-            return send(200, "File edited");
-        case "/files/upload":
-            return send(200, "Files uploaded");
-        case "/files/big/create":
-            return send(200, { id: "big123" });
-        case "/files/big/append":
-            return send(200, "Appended");
-        case "/files/big/move":
-            return send(200, "Moved");
-        case "/files/import/big123":
-            return send(200, "Imported");
+        case "PUT /files/content":
+            if (fields.overwrite === "false" && RAW_FILES[String(fields.path)]) return fail(409, "exists", "File already exists");
+            return ok({ path: fields.path });
+        case "POST /files/folder":
+            return ok({ path: fields.path }, 201);
+        case "DELETE /files":
+            return ok(null);
+        case "POST /files/move":
+        case "POST /files/copy":
+            if (!fields.overwrite && RAW_FILES[String(fields.to)]) return fail(409, "exists", "File or folder already exists");
+            return ok({ path: fields.to });
+        case "POST /files/upload":
+            return ok({ paths: Object.keys(files).map(file => `${fields.path}/${file.slice(6)}`) });
+        case "POST /uploads":
+            return ok({ id: "big123" }, 201);
+        case "PUT /uploads/big123":
+            return ok({ size: body?.length ?? 0 });
+        case "POST /uploads/big123/finish":
+        case "POST /uploads/big123/extract":
+            return ok({ path: fields.path });
         default:
-            return send(404, "Not found");
+            return fail(404, "not_found", "Not found");
     }
 }
 
@@ -437,9 +482,13 @@ async function mockChecks(client: Client): Promise<void> {
     const { tools } = await client.listTools();
     assert.deepEqual(tools.map(tool => tool.name).sort(), [
         "nekoweb_add_tag",
-        "nekoweb_create",
+        "nekoweb_copy",
+        "nekoweb_create_folder",
         "nekoweb_delete",
+        "nekoweb_discard_drafts",
         "nekoweb_follow_site",
+        "nekoweb_get_account",
+        "nekoweb_get_drafts",
         "nekoweb_get_feed",
         "nekoweb_get_global_feed",
         "nekoweb_get_limits",
@@ -454,6 +503,7 @@ async function mockChecks(client: Client): Promise<void> {
         "nekoweb_list_following",
         "nekoweb_list_sites",
         "nekoweb_move",
+        "nekoweb_publish_drafts",
         "nekoweb_read_file",
         "nekoweb_remove_tag",
         "nekoweb_search_sites",
@@ -475,9 +525,15 @@ async function mockChecks(client: Client): Promise<void> {
         sites,
         /2 site\(s\)[\s\S]*test\.nekoweb\.org \(main site\)\n[\s\S]*Files folder: \/test\.nekoweb\.org[\s\S]*second\.nekoweb\.org\n/
     );
-    assert.match(textOf(await ok(client, "nekoweb_get_limits", {})), /general\*\*: 99\/100/);
+    assert.match(
+        textOf(await ok(client, "nekoweb_get_limits", {})),
+        /general\*\*: 99\/100[\s\S]*bigUploads\*\*: 5\/5 remaining \(resets: not started\)[\s\S]*storage\*\*: 2\.2 MB of 500\.0 MB used, 33 of 5000 files/
+    );
+    assert.match(textOf(await ok(client, "nekoweb_get_account", {})), /# tester\n- Email: tester@example\.com\n- Tier: free/);
 
-    assert.match(textOf(await ok(client, "nekoweb_list_folder", {})), /📁 blog\/[\s\S]*index\.html/);
+    assert.match(textOf(await ok(client, "nekoweb_list_folder", {})), /📁 blog\/[\s\S]*index\.html \(2\.0 KB\)/);
+    await ok(client, "nekoweb_list_folder", { path: "/blog", owner: "friend" });
+    assert.deepEqual(calls.at(-1)?.fields, { path: "/blog", site: "friend" });
     const tree = await ok(client, "nekoweb_list_folder", { path: "/", recursive: true, limit: 3, response_format: "json" });
     const page = tree.structuredContent as { total: number; next_offset: number; entries: { path: string }[] };
     assert.equal(page.total, 6);
@@ -489,7 +545,7 @@ async function mockChecks(client: Client): Promise<void> {
     assert.deepEqual(JSON.parse(tree.content[0].text!), page, "JSON text must match structuredContent");
 
     const html = await ok(client, "nekoweb_read_file", { path: "index.html" });
-    assert.equal(calls.at(-1)?.path, "/files/get");
+    assert.equal(calls.at(-1)?.path, "/files/content");
     assert.equal(html.content[1].text, '<h1>Hi</h1>\n<!--#include file="/footer.html" -->', "SSI source must come back unrendered");
     const image = await ok(client, "nekoweb_read_file", { path: "/logo.png" });
     assert.equal(image.content[1].type, "image");
@@ -501,26 +557,31 @@ async function mockChecks(client: Client): Promise<void> {
     assert.match(long.content[0].text!, /More content: call again with offset=10000/);
     const tail = await ok(client, "nekoweb_read_file", { path: "/long.txt", offset: 25_000 });
     assert.equal(tail.content[1].text!.length, 5_000);
-    assert.match(textOf(await call(client, "nekoweb_read_file", { path: "/missing.html" })), /HTTP 404\): File not found/);
+    assert.match(textOf(await call(client, "nekoweb_read_file", { path: "/missing.html" })), /HTTP 404\): File does not exist/);
 
-    await ok(client, "nekoweb_create", { path: "blog/new", is_folder: true });
-    assert.deepEqual(calls.at(-1)?.fields, { pathname: "/blog/new", isFolder: "true" });
+    await ok(client, "nekoweb_create_folder", { path: "blog/new" });
+    assert.deepEqual(calls.at(-1), { method: "POST", path: "/files/folder", fields: { path: "/blog/new" }, files: {} });
     await ok(client, "nekoweb_write_file", { path: "/blog/post.html", content: "<h1>Hi</h1>" });
-    assert.deepEqual(calls.at(-1)?.fields, { pathname: "/blog" });
-    assert.deepEqual(calls.at(-1)?.files, { "files:post.html": 11 });
-    await ok(client, "nekoweb_write_file", { path: "/index.html", content: "hello", mode: "edit_existing" });
     assert.deepEqual(calls.at(-1), {
-        method: "POST",
-        path: "/files/edit",
-        fields: { pathname: "/index.html", content: "hello" },
-        files: {}
+        method: "PUT",
+        path: "/files/content",
+        fields: { path: "/blog/post.html", overwrite: "true" },
+        files: {},
+        body: "<h1>Hi</h1>"
     });
+    const kept = await call(client, "nekoweb_write_file", { path: "/index.html", content: "", overwrite: false });
+    assert.equal(kept.isError, true);
+    assert.match(textOf(kept), /HTTP 409\): File already exists\. .*overwrite=true/);
     await ok(client, "nekoweb_move", { from: "/a.html", to: "/pages/a.html" });
-    assert.deepEqual(calls.at(-1)?.fields, { pathname: "/a.html", newpathname: "/pages/a.html" });
+    assert.deepEqual(calls.at(-1)?.fields, { from: "/a.html", to: "/pages/a.html", overwrite: false });
+    assert.match(textOf(await call(client, "nekoweb_copy", { from: "/a.html", to: "/index.html" })), /HTTP 409/);
+    await ok(client, "nekoweb_copy", { from: "/a.html", to: "/index.html", overwrite: true, owner: "friend" });
+    assert.deepEqual(calls.at(-1)?.fields, { from: "/a.html", to: "/index.html", overwrite: true, site: "friend" });
     await ok(client, "nekoweb_delete", { path: "/old" });
-    assert.equal(calls.at(-1)?.path, "/files/delete");
+    assert.deepEqual(calls.at(-1), { method: "DELETE", path: "/files", fields: { path: "/old" }, files: {} });
 
     await ok(client, "nekoweb_upload_file", { folder: "/img", files: [{ name: "a.png", content_base64: PNG.toString("base64") }] });
+    assert.deepEqual(calls.at(-1)?.fields, { path: "/img" });
     assert.deepEqual(calls.at(-1)?.files, { "files:a.png": 8 });
     await ok(client, "nekoweb_upload_file", { folder: "/", local_paths: ["package.json"] });
     assert.ok(calls.at(-1)?.files["files:package.json"], "local file should be uploaded");
@@ -528,9 +589,24 @@ async function mockChecks(client: Client): Promise<void> {
     assert.match(textOf(zip), /Imported archive\.zip \(8 B\) into \/site/);
     assert.deepEqual(
         calls.slice(-3).map(c => c.path),
-        ["/files/big/create", "/files/big/append", "/files/import/big123"]
+        ["/uploads", "/uploads/big123", "/uploads/big123/extract"]
     );
+    assert.equal(calls.at(-2)?.body, PNG.toString("latin1"));
     assert.deepEqual(calls.at(-1)?.fields, { path: "/site" });
+
+    assert.match(
+        textOf(await ok(client, "nekoweb_get_drafts", {})),
+        /2 unpublished change\(s\) on test\.nekoweb\.org\n\n- modified: \/test\.nekoweb\.org\/index\.html\n- added: \/test\.nekoweb\.org\/new\//
+    );
+    assert.match(textOf(await ok(client, "nekoweb_publish_drafts", {})), /Published 2 change\(s\) on test\.nekoweb\.org/);
+    assert.equal(calls.at(-1)?.path, "/drafts/test.nekoweb.org/publish");
+    const off = await call(client, "nekoweb_publish_drafts", { site: "second.nekoweb.org" });
+    assert.equal(off.isError, true);
+    assert.match(textOf(off), /Drafts are turned off/);
+    await ok(client, "nekoweb_discard_drafts", { path: "/test.nekoweb.org/index.html" });
+    assert.deepEqual(calls.at(-1)?.fields, { path: "/test.nekoweb.org/index.html" });
+    await ok(client, "nekoweb_discard_drafts", {});
+    assert.deepEqual(calls.at(-1)?.fields, {});
 
     const traversal = await call(client, "nekoweb_delete", { path: "/../etc" });
     assert.equal(traversal.isError, true);
@@ -960,7 +1036,7 @@ async function badSessionChecks(client: Client): Promise<void> {
 async function badKeyChecks(client: Client): Promise<void> {
     const read = await call(client, "nekoweb_read_file", { path: "/index.html" });
     assert.equal(read.isError, true);
-    assert.match(textOf(read), /HTTP 302[\s\S]*missing or invalid/);
+    assert.match(textOf(read), /HTTP 401\): Not logged in\. The API key was rejected[\s\S]*NEKOWEB_API_KEY/);
     console.error("✓ wrong API key: reported as an auth error");
 }
 
@@ -969,7 +1045,7 @@ async function liveChecks(client: Client): Promise<void> {
     assert.equal((info.structuredContent as { domain: string }).domain, "fairfruit.nekoweb.org");
     assert.match(
         textOf(await call(client, "nekoweb_get_site_info", { site: "no-such-site-xyz.nekoweb.org" })),
-        /HTTP 404\): Site not found/
+        /HTTP 404\): Site not found\. nekoweb_list_sites/
     );
     assert.match(textOf(await call(client, "nekoweb_list_folder", {})), /No Nekoweb API key/);
     const news = await ok(client, "nekoweb_get_news", { limit: 1, response_format: "json" });
@@ -990,7 +1066,7 @@ async function liveChecks(client: Client): Promise<void> {
 
 let failed = false;
 try {
-    const mockUrls = { NEKOWEB_API_BASE_URL: apiBase, NEKOWEB_SITE_BASE_URL: apiBase };
+    const mockUrls = { NEKOWEB_API_BASE_URL: `${apiBase}/api/2`, NEKOWEB_SITE_BASE_URL: apiBase };
     const withKey = await connect({ NEKOWEB_API_KEY: API_KEY, ...mockUrls });
     await mockChecks(withKey);
     await withKey.close();
